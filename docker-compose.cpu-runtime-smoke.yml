@@ -1,0 +1,69 @@
+name: workflow-platform-cpu-runtime-test
+
+services:
+  yolo-runtime:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: service-yolo-runtime/Dockerfile.cpu
+    environment:
+      YOLO_RUNTIME_HOST: 0.0.0.0
+      YOLO_RUNTIME_PORT: "8010"
+      YOLO_RUNTIME_PROFILE_ID: YOLO_RUNTIME_V1
+      YOLO_RUNTIME_DEVICE: cpu
+      WORKFLOW_STORAGE_ROOT: /opt/workflow-platform/storage
+      YOLO_VALIDATION_MAX_IMAGES: "1"
+    volumes:
+      - type: bind
+        source: ./.runtime/local-server/storage
+        target: /opt/workflow-platform/storage
+        read_only: true
+    ports:
+      - "127.0.0.1:18010:8010"
+    restart: "no"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import json,urllib.request;
+          d=json.load(urllib.request.urlopen('http://127.0.0.1:8010/internal/runtime/health',timeout=5));
+          raise SystemExit(0 if d.get('runtimeReady') is True and d.get('runtimeDevice') == 'cpu' else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  internimage-runtime:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: service-internimage-runtime/Dockerfile.cpu
+    environment:
+      INTERNIMAGE_RUNTIME_HOST: 0.0.0.0
+      INTERNIMAGE_RUNTIME_PORT: "8020"
+      INTERNIMAGE_RUNTIME_PROFILE_ID: INTERNIMAGE_RUNTIME_V1
+      INTERNIMAGE_RUNTIME_DEVICE: cpu
+      INTERNIMAGE_CPU_THREADS: "4"
+      INTERNIMAGE_CPU_INTEROP_THREADS: "1"
+      OMP_NUM_THREADS: "4"
+      MKL_NUM_THREADS: "4"
+      WORKFLOW_STORAGE_ROOT: /opt/workflow-platform/storage
+    volumes:
+      - type: bind
+        source: ./.runtime/local-server/storage
+        target: /opt/workflow-platform/storage
+        read_only: true
+    ports:
+      - "127.0.0.1:18020:8020"
+    restart: "no"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import json,urllib.request;
+          d=json.load(urllib.request.urlopen('http://127.0.0.1:8020/internal/runtime/health',timeout=10));
+          raise SystemExit(0 if d.get('runtimeReady') is True and d.get('runtimeDevice') == 'cpu' else 1)"
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 180s

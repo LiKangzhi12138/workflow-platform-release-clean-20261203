@@ -1,0 +1,222 @@
+# Standalone, image-only CPU deployment for docker-compose 2.27.
+# Use --env-file .env.cpu-prod. Database schema is a separate reviewed step.
+name: ${COMPOSE_PROJECT_NAME:?set_COMPOSE_PROJECT_NAME}
+
+services:
+  gateway:
+    image: workflow-platform/gateway:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME:-_}
+      CLIENT_MAX_BODY_SIZE: ${CLIENT_MAX_BODY_SIZE:-1024m}
+      JAVA_UPSTREAM_URL: http://service-java:8080
+    depends_on:
+      service-java:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${PUBLIC_HTTP_PORT:?set_PUBLIC_HTTP_PORT}:80"
+    restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz | grep -q ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  service-java:
+    image: workflow-platform/service-java:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-WORKFLOWPRODSESSION}
+      SESSION_COOKIE_SAME_SITE: ${SESSION_COOKIE_SAME_SITE:-Lax}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-1024MB}
+      MAX_REQUEST_SIZE: ${MAX_REQUEST_SIZE:-1050MB}
+      SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:?set_SPRING_DATASOURCE_URL}
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:?set_MYSQL_USER}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?set_MYSQL_PASSWORD}
+      PYTHON_SERVICE_BASE_URL: http://service-python:8000
+      JAVA_CALLBACK_BASE_URL: http://service-java:8080
+      PYTHON_CALLBACK_SECRET: ${PYTHON_CALLBACK_SECRET:?set_PYTHON_CALLBACK_SECRET}
+      PYTHON_VALIDATION_OUTPUT_ROOT: /opt/workflow-platform/storage/python/results
+      PYTHON_VALIDATION_SAMPLE_ROOT: /opt/workflow-platform/storage/python/result-samples
+      WORKFLOW_STORAGE_ROOT: /opt/workflow-platform/storage
+      WORKFLOW_RUNTIME_MODE: cpu-prod
+      WORKFLOW_SERVER_PATH_IMPORT_ENABLED: "false"
+      WORKFLOW_WEIGHTS_ASSET_ROOT: /opt/workflow-platform/storage/weights-assets
+      WORKFLOW_FEDERATED_MODEL_ROOT: /opt/workflow-platform/storage/federated-models
+      APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      APP_ALLOWED_ORIGIN_PATTERNS: ${APP_ALLOWED_ORIGIN_PATTERNS:-}
+      MODEL_DEFINITION_REGISTRY_V1_ENABLED: "true"
+      MODEL_DEFINITION_WORKFLOW_SELECTABLE_RUNTIME_PROFILES: YOLO_RUNTIME_V1,INTERNIMAGE_RUNTIME_V1
+      WEIGHTS_PROTOCOL_V1_ENABLED: "true"
+      WEIGHTS_FEDAVG_V1_ENABLED: "true"
+      WEIGHTS_VALIDATION_V1_ENABLED: "true"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      service-python:
+        condition: service_healthy
+    volumes:
+      - &storage_rw
+        type: bind
+        source: ${HOST_STORAGE_ROOT:?set_HOST_STORAGE_ROOT}
+        target: /opt/workflow-platform/storage
+        bind:
+          create_host_path: false
+          selinux: z
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  service-python:
+    image: workflow-platform/service-python:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      PYTHON_SERVICE_HOST: 0.0.0.0
+      PYTHON_SERVICE_PORT: "8000"
+      JAVA_CALLBACK_BASE_URL: http://service-java:8080
+      PYTHON_CALLBACK_SECRET: ${PYTHON_CALLBACK_SECRET:?set_PYTHON_CALLBACK_SECRET}
+      PYTHON_STORAGE_ROOT: /opt/workflow-platform/storage/python
+      PYTHON_VALIDATION_OUTPUT_ROOT: /opt/workflow-platform/storage/python/results
+      PYTHON_VALIDATION_SAMPLE_ROOT: /opt/workflow-platform/storage/python/result-samples
+      PYTHON_JOB_STORE_FILE: /opt/workflow-platform/storage/python/jobs/jobs.json
+      PYTHON_FILE_LOG_ENABLED: "false"
+      WORKFLOW_WEIGHTS_ASSET_ROOT: /opt/workflow-platform/storage/weights-assets
+      WORKFLOW_FEDERATED_MODEL_ROOT: /opt/workflow-platform/storage/federated-models
+      MODEL_DEFINITION_REGISTRY_V1_ENABLED: "true"
+      WEIGHTS_PROTOCOL_V1_ENABLED: "true"
+      WEIGHTS_FEDAVG_V1_ENABLED: "true"
+      WEIGHTS_VALIDATION_V1_ENABLED: "true"
+      YOLO_RUNTIME_VALIDATION_READ_TIMEOUT_SECONDS: ${YOLO_RUNTIME_VALIDATION_READ_TIMEOUT_SECONDS:-7200}
+      INTERNIMAGE_RUNTIME_VALIDATION_READ_TIMEOUT_SECONDS: ${INTERNIMAGE_RUNTIME_VALIDATION_READ_TIMEOUT_SECONDS:-1800}
+      YOLO_RUNTIME_BASE_URL: http://yolo-runtime:8010
+      YOLO_RUNTIME_DEVICE: cpu
+      INTERNIMAGE_RUNTIME_BASE_URL: http://internimage-runtime:8020
+      INTERNIMAGE_RUNTIME_DEVICE: cpu
+      INTERNIMAGE_RUNTIME_V1_ENABLED: "true"
+    depends_on:
+      yolo-runtime:
+        condition: service_healthy
+      internimage-runtime:
+        condition: service_healthy
+    volumes:
+      - *storage_rw
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/internal/ping > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  yolo-runtime:
+    image: workflow-platform/yolo-runtime:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      YOLO_RUNTIME_HOST: 0.0.0.0
+      YOLO_RUNTIME_PORT: "8010"
+      YOLO_RUNTIME_PROFILE_ID: YOLO_RUNTIME_V1
+      YOLO_RUNTIME_DEVICE: cpu
+      WORKFLOW_STORAGE_ROOT: /opt/workflow-platform/storage
+      YOLO_VALIDATION_CONFIDENCE_THRESHOLD: ${YOLO_CONFIDENCE_THRESHOLD:-0.25}
+      YOLO_VALIDATION_MAX_IMAGES: ${YOLO_MAX_IMAGES:-1000}
+    volumes:
+      - &storage_ro
+        type: bind
+        source: ${HOST_STORAGE_ROOT:?set_HOST_STORAGE_ROOT}
+        target: /opt/workflow-platform/storage
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import json,urllib.request;
+          d=json.load(urllib.request.urlopen('http://127.0.0.1:8010/internal/runtime/health',timeout=5));
+          raise SystemExit(0 if d.get('runtimeReady') is True and d.get('runtimeDevice') == 'cpu' else 1)"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  internimage-runtime:
+    image: workflow-platform/internimage-runtime:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    environment:
+      INTERNIMAGE_RUNTIME_HOST: 0.0.0.0
+      INTERNIMAGE_RUNTIME_PORT: "8020"
+      INTERNIMAGE_RUNTIME_PROFILE_ID: INTERNIMAGE_RUNTIME_V1
+      INTERNIMAGE_RUNTIME_DEVICE: cpu
+      INTERNIMAGE_CPU_THREADS: ${INTERNIMAGE_CPU_THREADS:-4}
+      INTERNIMAGE_CPU_INTEROP_THREADS: ${INTERNIMAGE_CPU_INTEROP_THREADS:-1}
+      OMP_NUM_THREADS: ${INTERNIMAGE_CPU_THREADS:-4}
+      MKL_NUM_THREADS: ${INTERNIMAGE_CPU_THREADS:-4}
+      WORKFLOW_STORAGE_ROOT: /opt/workflow-platform/storage
+    volumes:
+      - *storage_ro
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import json,urllib.request;
+          d=json.load(urllib.request.urlopen('http://127.0.0.1:8020/internal/runtime/health',timeout=10));
+          raise SystemExit(0 if d.get('runtimeReady') is True and d.get('runtimeDevice') == 'cpu' else 1)"
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 180s
+
+  mysql:
+    image: workflow-platform/mysql:${CPU_RELEASE_TAG:?set_CPU_RELEASE_TAG}
+    pull_policy: never
+    platform: linux/amd64
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max_allowed_packet=1073741824
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?set_MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER:?set_MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set_MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set_MYSQL_ROOT_PASSWORD}
+    volumes:
+      - type: bind
+        source: ${HOST_MYSQL_DATA_ROOT:?set_HOST_MYSQL_DATA_ROOT}
+        target: /var/lib/mysql
+        bind:
+          create_host_path: false
+          selinux: Z
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s

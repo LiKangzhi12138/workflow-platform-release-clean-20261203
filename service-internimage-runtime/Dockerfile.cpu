@@ -1,0 +1,48 @@
+FROM python:3.11-slim-bookworm
+
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    INTERNIMAGE_RUNTIME_HOST=0.0.0.0 \
+    INTERNIMAGE_RUNTIME_PORT=8020 \
+    INTERNIMAGE_RUNTIME_PROFILE_ID=INTERNIMAGE_RUNTIME_V1 \
+    INTERNIMAGE_RUNTIME_DEVICE=cpu \
+    INTERNIMAGE_CPU_THREADS=4 \
+    INTERNIMAGE_CPU_INTEROP_THREADS=1 \
+    OMP_NUM_THREADS=4 \
+    MKL_NUM_THREADS=4
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libglib2.0-0 libgl1 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY service-internimage-runtime/requirements.cpu.txt /app/requirements.cpu.txt
+
+RUN python -m pip install --no-cache-dir \
+      torch==2.7.1+cpu torchvision==0.22.1+cpu \
+      --index-url https://download.pytorch.org/whl/cpu \
+    && python -m pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" \
+      -r /app/requirements.cpu.txt \
+    && python -c "import cv2,torch,torchvision,mmcv,mmseg,timm; assert torch.__version__=='2.7.1+cpu'; assert torchvision.__version__=='0.22.1+cpu'; assert torch.version.cuda is None; assert mmcv.__version__=='1.6.2'; assert mmseg.__version__=='0.27.0'; assert timm.__version__=='0.6.13'"
+
+COPY service-internimage-runtime/app /app/app
+COPY service-internimage-runtime/runtime_vendor /app/runtime_vendor
+COPY service-internimage-runtime/ops_dcnv3/functions /app/ops_dcnv3/functions
+COPY service-internimage-runtime/ops_dcnv3/modules /app/ops_dcnv3/modules
+COPY service-internimage-runtime/ops_dcnv3/__init__.py /app/ops_dcnv3/__init__.py
+
+RUN useradd --create-home --uid 10002 runtime \
+    && chown -R runtime:runtime /app /home/runtime
+
+USER runtime
+
+EXPOSE 8020
+
+HEALTHCHECK --interval=30s --timeout=15s --retries=5 --start-period=120s \
+    CMD python -c "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8020/internal/runtime/health',timeout=10)); raise SystemExit(0 if d.get('runtimeReady') is True else 1)"
+
+CMD ["sh", "-c", "uvicorn app.main:app --host ${INTERNIMAGE_RUNTIME_HOST:-0.0.0.0} --port ${INTERNIMAGE_RUNTIME_PORT:-8020} --workers 1"]
